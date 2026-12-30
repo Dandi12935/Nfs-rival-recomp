@@ -48,6 +48,10 @@ jobs:
       - name: Copy librivals.so into the APK project
         if: steps.native.outcome == 'success'
         run: |
+          if [ ! -d "$NATIVE_BUILD_DIR" ]; then
+            echo "No native build output, skipping copy"
+            exit 0
+          fi
           mkdir -p src/app/src/main/jniLibs/arm64-v8a
           find "$NATIVE_BUILD_DIR" -name 'librivals.so' -exec cp {} src/app/src/main/jniLibs/arm64-v8a/ \;
           ls -la src/app/src/main/jniLibs/arm64-v8a/ || true
