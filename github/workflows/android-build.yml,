@@ -1,0 +1,99 @@
+name: Android recomp build (experimental)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NDK_VERSION: r27c
+      RUNTIME_DIR: build-runtime
+      APP_DIR: build-app
+      REXGLUE_DIR: rexglue-source
+      REXGLUE_TAG: v0.13.1
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake python3 git
+
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+
+      - name: Clone ReXGlue SDK
+        run: |
+          git clone --branch "$REXGLUE_TAG" --recurse-submodules \
+            https://github.com/rexglue/rexglue-sdk.git "$REXGLUE_DIR"
+
+      - name: Apply runtime patches (skip iOS and Darwin-only ones)
+        continue-on-error: true
+        run: |
+          # 0001 to 0004 are Darwin and iOS specific. Skipped here on purpose.
+          for patch in $(ls runtime-patches/*.patch | grep -vE '/000[1-4]-'); do
+            echo "Applying $patch"
+            git -C "$REXGLUE_DIR" apply "$GITHUB_WORKSPACE/$patch" || echo "FAILED: $patch"
+          done
+
+      - name: Configure runtime for Android arm64
+        id: runtime_cfg
+        continue-on-error: true
+        run: |
+          cmake -S "$REXGLUE_DIR" -B "$RUNTIME_DIR" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${{ steps.ndk.outputs.ndk-path }}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREXGLUE_BUILD_TESTS=OFF \
+            -DREXGLUE_ENABLE_TRACY=OFF
+
+      - name: Build runtime libraries
+        id: runtime_build
+        if: steps.runtime_cfg.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cmake --build "$RUNTIME_DIR" --parallel 4 --target \
+            rexapp rexxam rexfilesystem rexapu rexhid rexui \
+            rexgpu-xenos-vulkan rexapu-sdl3 rexhid-sdl3 rexui-sdl3
+
+      - name: Configure game app (Android path not yet written)
+        id: app_cfg
+        continue-on-error: true
+        run: |
+          # TODO: CMakeLists.txt belum punya jalur Android. Langkah ini
+          # diharapkan gagal sampai launch, input, audio, dan grafis
+          # Android ditulis.
+          cmake -S . -B "$APP_DIR" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="${{ steps.ndk.outputs.ndk-path }}/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DREXGLUE_SDK="$REXGLUE_DIR" \
+            -DREXGLUE_RUNTIME="$GITHUB_WORKSPACE/$RUNTIME_DIR"
+
+      - name: Save logs
+        if: always()
+        run: |
+          mkdir -p logs
+          find "$RUNTIME_DIR" "$APP_DIR" -name '*.log' -exec cp {} logs/ \; 2>/dev/null || true
+          echo "Runtime config: ${{ steps.runtime_cfg.outcome }}" > logs/summary.txt
+          echo "Runtime build: ${{ steps.runtime_build.outcome }}" >> logs/summary.txt
+          echo "App config: ${{ steps.app_cfg.outcome }}" >> logs/summary.txt
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-logs
+          path: logs/
+          retention-days: 7
